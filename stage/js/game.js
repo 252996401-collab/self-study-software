@@ -236,7 +236,7 @@
 
     if (r.qi < r.n) {
       const g = r.gates[r.qi];
-      if (r.active !== r.qi && r.d >= g.d - 30) openQuestion(r.qi);
+      if (r.active !== r.qi && r.d >= g.d - 55) openQuestion(r.qi);
       if (r.active === r.qi && r.d >= g.d + 6) missed();
     }
 

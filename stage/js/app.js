@@ -55,12 +55,17 @@
     return a;
   }
 
+  function cleanIpa(s) {
+    return String(s || '').replace(/&#0?39;/g, "'").replace(/&#0?34;/g, '"').replace(/&amp;/g, '&').replace(/&nbsp;/g, ' ');
+  }
+
   function questions(level) {
     const p = pack(save.book);
     if (!p) return [];
     const pool = p.words.filter(w => w.zh);
     const n = Math.min(level.words, pool.length);
     const pick = shuffle(pool).slice(0, n);
+    pick.forEach(w => { w.ipa = cleanIpa(w.ipa); });
     return pick.map(w => {
       const opts = [w];
       const used = new Set([w.zh]);
