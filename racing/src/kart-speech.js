@@ -67,7 +67,7 @@ function recognitionScore(word,result){
       }
     }
   }
-  if(sim<.68)return 0;
+  if(sim<(w.replace(/ /g,'').length<=3?.82:.64))return 0;
   let sc=Math.round(sim*100)+5;
   if(Number.isFinite(confidence)&&confidence>0&&confidence<=1)sc=Math.round(sc*(.85+.15*confidence));
   return Math.max(0,Math.min(97,sc));
