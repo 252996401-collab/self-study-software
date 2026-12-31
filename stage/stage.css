@@ -165,7 +165,7 @@ body[data-scene="race"] #stage { display: block; }
 .gtip { text-align: center; color: var(--muted); font-size: 11.5px; margin-top: 8px; }
 
 .hudBot {
-  position: absolute; left: 12px; bottom: 12px; display: flex; align-items: flex-end; gap: 12px;
+  position: absolute; left: 12px; bottom: 12px; display: flex; flex-direction: column; align-items: flex-start; gap: 6px;
   pointer-events: none;
 }
 .speed { display: flex; align-items: baseline; gap: 4px; padding: 8px 12px; border-radius: 14px; background: rgba(8, 12, 26, .55); backdrop-filter: blur(8px); }

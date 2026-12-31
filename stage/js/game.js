@@ -7,6 +7,7 @@
   let renderer = null, canvas = null;
   let race = null, scene = null, camera = null, track = null;
   let carGroup = null, flames = null, skyDome = null;
+  let snowFn = null, carMod = null, carLights = null, archLightsFn = null, wldObj = null;
   let gen = 0;
   const FM = /fast=(\d+)/.exec(location.search);
   const fastMode = FM ? Math.min(30, Math.max(1, Number(FM[1]))) : 1;
@@ -129,11 +130,17 @@
     const ambient = new T.HemisphereLight(0xf8fbff, 0xffebeb, 1.9);
     scene.add(ambient, sun, sun.target);
     scene.fog = new T.FogExp2(map.fog, map.fogDensity);
-    scene.add(track.group);
     buildSky(map);
 
-    const car = root.StageCar.create(carSpec);
+    // 原版赛道与环境：路面/路肩/护栏/起步拱门/转向牌 + 树/屋/灯/船/风车/山丘
+    archLightsFn = root.StageScenery.buildRoad(scene, track, map.winter);
+    wldObj = root.StageScenery.world(scene, track, map.winter, false);
+    snowFn = (map.winter && root.TingyeWinter) ? root.TingyeWinter.flakes(scene, true, false) : null;
+
+    const car = root.StageCar.create(carSpec, map.winter);
     carGroup = car.group;
+    carMod = car.mod;
+    carLights = car.lights;
     flames = car.flames;
     scene.add(carGroup);
 
@@ -155,18 +162,6 @@
     }
 
     let flakes = null;
-    if (map.winter) {
-      flakes = [];
-      const fg = new T.BoxGeometry(.08, .08, .08);
-      const fm = new T.MeshBasicMaterial({ color: 0xffffff });
-      for (let i = 0; i < 64; i++) {
-        const m = new T.Mesh(fg, fm);
-        const p = track.at(track.length * Math.random(), (Math.random() - .5) * 44, 3 + Math.random() * 17);
-        m.position.set(p.x, p.y, p.z);
-        scene.add(m);
-        flakes.push({ m, vy: 1.4 + Math.random() * 1.8, ph: Math.random() * 7 });
-      }
-    }
 
     race = {
       map, level, carSpec, words, gates, stars, flakes, n,
@@ -189,6 +184,7 @@
   function stop() {
     gen++;
     race = null; scene = null; track = null; carGroup = null; flames = null; skyDome = null;
+    carMod = null; carLights = null; archLightsFn = null; wldObj = null; snowFn = null;
     const g = $('gate');
     if (g) g.classList.remove('show');
     const c = $('count');
@@ -229,7 +225,7 @@
   }
 
   function stepRun(dt) {
-    const r = race, L = track.length, hw = r.map.roadHalf;
+    const r = race, L = track.length, hw = track.hw;
     r.time += dt;
     if (r.boost > 0) r.boost = Math.max(0, r.boost - dt);
     if (r.shake > 0) r.shake = Math.max(0, r.shake - dt * 1.9);
@@ -351,20 +347,23 @@
     const bob = Math.sin(r.t * 16) * .014 * Math.min(1, r.speed / 26);
     carGroup.position.set(p.x, p.y + .03 + bob, p.z);
     carGroup.rotation.set(p.slop, -p.yaw, r.lean * .18, 'YXZ');
+    if (carMod && carMod.userData && carMod.userData.drive) carMod.userData.drive(r.t, Math.max(-1, Math.min(1, r.lean / .55)), r.speed, 0);
     if (flames) {
       flames.visible = r.boost > 0;
       if (r.boost > 0) flames.scale.set(1, 1, .75 + .35 * Math.sin(r.t * 36));
     }
-    const back = 9.3 + r.speed * .05;
-    const eye = at(r.d - back, r.x * .4, 4.1);
-    const lk = at(r.d + 14, r.x * .22, 1.0);
+    const portrit = camera.aspect < .99;
+    const follow = portrit ? 9 : 7.22;
+    const eye = at(r.d - follow, r.x * .845, (portrit ? 4.7 : 3.88) + (r.boost > 0 ? .2 : 0));
+    const lk = at(r.d + 6.7, r.x * .72, .79);
     look.set(lk.x, lk.y, lk.z);
     const sh = r.shake;
     camera.position.set(eye.x + Math.sin(r.t * 87) * sh * .55, eye.y + Math.cos(r.t * 63) * sh * .35, eye.z);
     camera.lookAt(look);
-    camera.fov = 62;
+    camera.fov = (portrit ? 68 : 57) + (r.boost > 0 ? 6 : 0);
+    camera.rotateZ(r.lean * .03 + sh * .05 * Math.sin(r.t * 63));
     camera.updateProjectionMatrix();
-    camera.projectionMatrix.elements[9] = .004;
+    camera.projectionMatrix.elements[9] = portrit ? -.025 : .006;
     camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert();
     if (skyDome) skyDome.position.copy(camera.position);
 
@@ -379,6 +378,16 @@
         }
       }
     }
+    try {
+      if (wldObj) {
+        if (wldObj.villageLights) wldObj.villageLights(r.t, false, canvas.clientHeight);
+        if (wldObj.sea && wldObj.sea.material && wldObj.sea.material.map) wldObj.sea.material.map.offset.x = r.t * .007;
+        if (wldObj.updateScenery) wldObj.updateScenery(camera, scene.fog);
+      }
+      if (archLightsFn) archLightsFn(r.t, false, canvas.clientHeight);
+      if (carLights) carLights(r.t, false, canvas.clientHeight);
+      if (snowFn) snowFn(r.t, false, (renderer.getPixelRatio ? renderer.getPixelRatio() : 1), canvas.clientWidth, canvas.clientHeight);
+    } catch (e) {}
     renderer.render(scene, camera);
   }
 
