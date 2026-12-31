@@ -1,0 +1,386 @@
+/* 闯关赛：three.js 追车 3D、题台答题、双喷加速、计时与结算 */
+(function (root) {
+  'use strict';
+  const T = root.THREE;
+  const $ = id => document.getElementById(id);
+
+  let renderer = null, canvas = null;
+  let race = null, scene = null, camera = null, track = null;
+  let carGroup = null, flames = null, skyDome = null;
+  let gen = 0;
+  const FM = /fast=(\d+)/.exec(location.search);
+  const fastMode = FM ? Math.min(30, Math.max(1, Number(FM[1]))) : 1;
+  const autoplay = /autoplay=1/.test(location.search);
+
+  const keys = { left: false, right: false };
+  const touches = { left: false, right: false };
+  let look = null;
+
+  function init() {
+    canvas = $('stage');
+    renderer = new T.WebGLRenderer({ canvas, antialias: true, alpha: true, powerPreference: 'high-performance' });
+    look = new T.Vector3();
+    document.addEventListener('keydown', e => {
+      if (e.code === 'ArrowLeft' || e.code === 'KeyA') keys.left = true;
+      if (e.code === 'ArrowRight' || e.code === 'KeyD') keys.right = true;
+    });
+    document.addEventListener('keyup', e => {
+      if (e.code === 'ArrowLeft' || e.code === 'KeyA') keys.left = false;
+      if (e.code === 'ArrowRight' || e.code === 'KeyD') keys.right = false;
+    });
+    const hold = (el, side) => {
+      el.addEventListener('pointerdown', e => { touches[side] = true; if (e.preventDefault) e.preventDefault(); });
+      el.addEventListener('pointerup', () => { touches[side] = false; });
+      el.addEventListener('pointerleave', () => { touches[side] = false; });
+      el.addEventListener('pointercancel', () => { touches[side] = false; });
+    };
+    hold($('left'), 'left');
+    hold($('right'), 'right');
+    $('gbox').addEventListener('click', e => {
+      let el = e.target;
+      while (el && el !== document.documentElement) {
+        if (el.dataset && el.dataset.opt !== undefined && el.dataset.opt !== null) { answer(Number(el.dataset.opt)); return; }
+        el = el.parentElement;
+      }
+    });
+    root.addEventListener('resize', () => size());
+    setInterval(() => {
+      if (!race) return;
+      const now = (root.performance && root.performance.now) ? root.performance.now() : Date.now();
+      if (now - (race.last || 0) > 200) {
+        try { frameBody(now); } catch (e) { showError(e); return; }
+        if (autoplay && race.phase === 'run' && race.active >= 0) answer(race.words[race.active].correctIndex);
+      }
+    }, 60);
+  }
+
+  function size() {
+    if (!canvas || !renderer) return;
+    const w = canvas.clientWidth, h = canvas.clientHeight;
+    if (!w || !h) return;
+    const dpr = root.devicePixelRatio || 1.5;
+    const ratio = Math.max(1, Math.min(dpr, Math.sqrt(1600000 / (w * h))));
+    renderer.setDrawingBufferSize(w, h, ratio);
+    if (camera) camera.aspect = w / h;
+  }
+
+  function buildSky(map) {
+    const dome = new T.Mesh(new T.SphereGeometry(480, 32, 20), new T.ShaderMaterial({
+      side: T.BackSide, depthWrite: false,
+      uniforms: { night: { value: 0 }, winter: { value: map.winter ? 1 : 0 } },
+      vertexShader: 'varying vec3 dir; void main(){dir=position;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}',
+      fragmentShader: `varying vec3 dir; uniform float night,winter;
+      void main(){
+        float y=normalize(dir).y;
+        vec3 c=mix(vec3(1.,.91,.884),vec3(.70,.843,.999),smoothstep(-.06,.125,y));
+        c=mix(c,vec3(.324,.481,.95),smoothstep(.04,.42,y));
+        if(winter<.5){
+          c=mix(vec3(.87,.974,1.),vec3(.52,.807,1.),smoothstep(-.06,.125,y));
+          c=mix(c,vec3(.365,.425,.98),smoothstep(.04,.42,y));
+        }
+        gl_FragColor=vec4(c,1.);
+      }`
+    }));
+    dome.renderOrder = -2;
+    scene.add(dome);
+    skyDome = dome;
+  }
+
+  function esc(s) {
+    return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+
+  function fmtTime(t) {
+    const m = Math.floor(t / 60), s = t - m * 60;
+    return (m < 10 ? '0' : '') + m + ':' + (s < 10 ? '0' : '') + s.toFixed(1);
+  }
+
+  let toastTimer = 0;
+  function toast(msg, cls) {
+    const el = $('toast');
+    if (!el) return;
+    el.textContent = msg;
+    el.classList.remove('good', 'badd');
+    if (cls) el.classList.add(cls);
+    el.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { el.hidden = true; }, 2100);
+  }
+
+  function showCount(v) {
+    const el = $('count');
+    if (!el) return;
+    if (v < 0) { el.hidden = true; return; }
+    el.hidden = false;
+    el.textContent = v > .05 ? String(Math.ceil(v)) : '出发!';
+  }
+
+  // ---------------- 开局
+  function start(opts) {
+    if (!renderer) init();
+    stop();
+    const myGen = ++gen;
+    const map = opts.map, level = opts.level, words = opts.words, carSpec = opts.car;
+
+    track = root.StageTrack.create(map);
+    scene = new T.Scene();
+    camera = new T.PerspectiveCamera(62, 1, .1, 800);
+    const sun = new T.DirectionalLight(0xfff2db, 2.15);
+    const ambient = new T.HemisphereLight(0xf8fbff, 0xffebeb, 1.9);
+    scene.add(ambient, sun, sun.target);
+    scene.fog = new T.FogExp2(map.fog, map.fogDensity);
+    scene.add(track.group);
+    buildSky(map);
+
+    const car = root.StageCar.create(carSpec);
+    carGroup = car.group;
+    flames = car.flames;
+    scene.add(carGroup);
+
+    const n = words.length;
+    const gates = words.map(() => ({ d: 0 }));
+    for (let i = 0; i < n; i++) gates[i].d = track.length * (.14 + (n === 1 ? 0 : i / (n - 1)) * .74);
+
+    const stars = [];
+    const starGeo = new T.SphereGeometry(.34, 12, 8);
+    const starMat = new T.MeshBasicMaterial({ color: 0xffe27a });
+    for (let i = 1; i < n; i++) {
+      const d = (gates[i - 1].d + gates[i].d) / 2;
+      const x = (i % 2 ? 1 : -1) * (2.2 + (i % 3) * 1.1);
+      const m = new T.Mesh(starGeo, starMat);
+      const p = track.at(d, x, 1.15);
+      m.position.set(p.x, p.y, p.z);
+      scene.add(m);
+      stars.push({ d, x, mesh: m, taken: false });
+    }
+
+    let flakes = null;
+    if (map.winter) {
+      flakes = [];
+      const fg = new T.BoxGeometry(.08, .08, .08);
+      const fm = new T.MeshBasicMaterial({ color: 0xffffff });
+      for (let i = 0; i < 64; i++) {
+        const m = new T.Mesh(fg, fm);
+        const p = track.at(track.length * Math.random(), (Math.random() - .5) * 44, 3 + Math.random() * 17);
+        m.position.set(p.x, p.y, p.z);
+        scene.add(m);
+        flakes.push({ m, vy: 1.4 + Math.random() * 1.8, ph: Math.random() * 7 });
+      }
+    }
+
+    race = {
+      map, level, carSpec, words, gates, stars, flakes, n,
+      d: 0, x: 0, speed: 0, boost: 0, qi: 0, active: -1,
+      right: 0, streak: 0, score: 0, time: 0, t: 0, lean: 0, shake: 0,
+      phase: 'count', count: 2.6, last: 0, onFinish: opts.onFinish, gen: myGen
+    };
+
+    size();
+    if (camera) camera.aspect = canvas.clientWidth / canvas.clientHeight || 1;
+    $('levelTag').textContent = level.no + ' · ' + level.name;
+    $('totals').textContent = String(n);
+    $('gate').classList.remove('show');
+    $('toast').hidden = true;
+    updateHud();
+
+    root.requestAnimationFrame(now => frame(now, myGen));
+  }
+
+  function stop() {
+    gen++;
+    race = null; scene = null; track = null; carGroup = null; flames = null; skyDome = null;
+    const g = $('gate');
+    if (g) g.classList.remove('show');
+    const c = $('count');
+    if (c) c.hidden = true;
+  }
+
+  // ---------------- 主循环
+  function showError(e) {
+    const el = $('count');
+    if (!el) return;
+    el.hidden = false;
+    el.style.fontSize = '12px';
+    el.style.textAlign = 'left';
+    el.style.whiteSpace = 'pre-wrap';
+    el.textContent = 'ERR ' + String((e && (e.stack || e.message)) || e).slice(0, 700);
+  }
+
+  let frames = 0;
+  function frame(now, myGen) {
+    if (myGen !== gen || !race) return;
+    frames++;
+    try { frameBody(now); } catch (e) { showError(e); return; }
+    try { root.requestAnimationFrame(n => frame(n, myGen)); } catch (e) { showError(e); return; }
+    if (fastMode > 1) $('levelTag').textContent = 'f ' + frames + ' t ' + race.t.toFixed(1) + ' d ' + race.d.toFixed(0);
+  }
+
+  function frameBody(now) {
+    const dt = Math.max(0, Math.min(.05, (now - (race.last || now)) / 1000)) * fastMode;
+    race.last = now;
+    race.t += dt;
+    if (race.phase === 'count') {
+      race.count -= dt;
+      showCount(race.count);
+      if (race.count <= 0) { race.phase = 'run'; showCount(-1); }
+    }
+    if (race.phase === 'run') stepRun(dt);
+    renderFrame(dt);
+  }
+
+  function stepRun(dt) {
+    const r = race, L = track.length, hw = r.map.roadHalf;
+    r.time += dt;
+    if (r.boost > 0) r.boost = Math.max(0, r.boost - dt);
+    if (r.shake > 0) r.shake = Math.max(0, r.shake - dt * 1.9);
+
+    if (r.qi < r.n) {
+      const g = r.gates[r.qi];
+      if (r.active !== r.qi && r.d >= g.d - 30) openQuestion(r.qi);
+      if (r.active === r.qi && r.d >= g.d + 6) missed();
+    }
+
+    const asking = r.active === r.qi && r.active >= 0;
+    const cruise = 19.0 * r.carSpec.speed * (.86 + .14 * r.carSpec.acc);
+    const targ = asking ? 4.4 : (r.boost > 0 ? 32.5 * r.carSpec.speed : cruise);
+    r.speed += (targ - r.speed) * Math.min(1, dt * (asking ? 2.8 : 1.8));
+
+    let dir = 0;
+    if (keys.left || touches.left) dir -= 1;
+    if (keys.right || touches.right) dir += 1;
+    const lat = 7.4 * (.7 + .3 * r.carSpec.grip) * (.55 + .45 * Math.min(1, r.speed / 24));
+    r.x = Math.max(-(hw - 1.05), Math.min(hw - 1.05, r.x + dir * lat * dt));
+    r.lean += (dir * .55 - r.lean) * Math.min(1, dt * 6);
+
+    r.d += r.speed * dt;
+
+    for (const s of r.stars) {
+      if (!s.taken && Math.abs(s.d - r.d) < 2.6 && Math.abs(s.x - r.x) < 1.25) {
+        s.taken = true;
+        s.mesh.position.y += 900;
+        r.score += 3;
+        toast('★ 星标 +3', 'good');
+      }
+    }
+
+    if (r.d >= L - 2) { finich(); return; }
+    updateHud();
+  }
+
+  // ---------------- 题台
+  function openQuestion(i) {
+    const r = race;
+    r.active = i;
+    const q = r.words[i];
+    $('gword').textContent = q.word.en;
+    $('gipa').textContent = q.word.ipa || '';
+    $('gbox').innerHTML = q.options.map((o, k) =>
+      '<button type="button" data-opt="' + k + '" class="opt"><span>' + esc(o.zh) + '</span></button>').join('');
+    $('gtip').textContent = '看词选义 · 答对就双喷';
+    $('gate').classList.add('show');
+  }
+
+  function answer(k) {
+    const r = race;
+    if (!r || r.phase !== 'run' || r.active < 0) return;
+    const q = r.words[r.active];
+    r.active = -1;
+    $('gate').classList.remove('show');
+    if (k === q.correctIndex) {
+      r.right++;
+      r.streak++;
+      const gain = 10 + Math.min(6, r.streak - 1) * 2;
+      r.score += gain;
+      r.boost = 2.4;
+      toast('✓ 正确 · 双喷！ +' + gain, 'good');
+    } else {
+      r.streak = 0;
+      r.speed *= .3;
+      r.shake = .5;
+      toast('✕ 正确：' + q.options[q.correctIndex].zh + '（' + q.word.en + '）', 'badd');
+    }
+    r.qi++;
+    updateHud();
+  }
+
+  function missed() {
+    const r = race;
+    const q = r.words[r.qi];
+    r.active = -1;
+    $('gate').classList.remove('show');
+    r.streak = 0;
+    r.shake = .35;
+    toast('✕ 错过题台 · 正确：' + q.options[q.correctIndex].zh, 'badd');
+    r.qi++;
+    updateHud();
+  }
+
+  function finich() {
+    const r = race;
+    r.phase = 'done';
+    r.active = -1;
+    $('gate').classList.remove('show');
+    const n = r.n, rig = r.right;
+    const cleared = rig >= r.level.target;
+    const stars = cleared ? (rig === n ? 3 : 2) : 0;
+    const result = { cleared, right: rig, total: n, time: r.time, score: r.score, stars, levelId: r.level.id };
+    if (r.onFinish) r.onFinish(result);
+  }
+
+  // ---------------- HUD
+  function updateHud() {
+    const r = race;
+    if (!r) return;
+    $('speed').textContent = String(Math.round(r.speed * 3.6));
+    $('rights').textContent = String(r.right);
+    $('clock').textContent = fmtTime(r.time);
+    $('score').textContent = String(r.score);
+    $('streak').textContent = String(r.streak);
+    const pr = Math.max(0, Math.min(1, r.d / track.length));
+    $('progBar').style.width = (pr * 100).toFixed(1) + '%';
+    $('boostFill').style.width = Math.round(Math.min(1, r.boost / 2.4) * 100) + '%';
+    $('boostBox').classList.toggle('on', r.boost > 0);
+  }
+
+  // ---------------- 绘制
+  let eyeV = null;
+  function renderFrame(dt) {
+    if (!renderer || !race || !track) return;
+    const r = race, at = track.at;
+    const p = at(r.d, r.x);
+    const bob = Math.sin(r.t * 16) * .014 * Math.min(1, r.speed / 26);
+    carGroup.position.set(p.x, p.y + .03 + bob, p.z);
+    carGroup.rotation.set(p.slop, -p.yaw, r.lean * .18, 'YXZ');
+    if (flames) {
+      flames.visible = r.boost > 0;
+      if (r.boost > 0) flames.scale.set(1, 1, .75 + .35 * Math.sin(r.t * 36));
+    }
+    const back = 9.3 + r.speed * .05;
+    const eye = at(r.d - back, r.x * .4, 4.1);
+    const lk = at(r.d + 14, r.x * .22, 1.0);
+    look.set(lk.x, lk.y, lk.z);
+    const sh = r.shake;
+    camera.position.set(eye.x + Math.sin(r.t * 87) * sh * .55, eye.y + Math.cos(r.t * 63) * sh * .35, eye.z);
+    camera.lookAt(look);
+    camera.fov = 62;
+    camera.updateProjectionMatrix();
+    camera.projectionMatrix.elements[9] = .004;
+    camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert();
+    if (skyDome) skyDome.position.copy(camera.position);
+
+    if (r.flakes) {
+      for (const f of r.flakes) {
+        f.m.position.y -= f.vy * dt * 2.2;
+        f.m.position.x += Math.sin(r.t * 1.3 + f.ph) * dt * .8;
+        if (f.m.position.y < eye.y - 5) {
+          f.m.position.y = eye.y + 14 + Math.random() * 6;
+          f.m.position.x = eye.x + (Math.random() - .5) * 44;
+          f.m.position.z = eye.z + (Math.random() - .5) * 44;
+        }
+      }
+    }
+    renderer.render(scene, camera);
+  }
+
+  root.StageGame = { start, stop };
+})(window);

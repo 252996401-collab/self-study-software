@@ -128,9 +128,9 @@
 - 生成脚本：`tools/fetch_u32_host.py`（取 276 篇 JSON）、`tools/nce_build_zh.py`（按 LCS 词对齐并重建 lines + words）。
 
 
-## Git Hub Pages 发布（9 个分包）
+## Git Hub Pages 发布（36 个分包）
 
-- GitHub 单文件上限 100 MB，故把 4 个整册备份 ZIP 改成 9 个分包 `nce/NCE*-p*.tingye.zip`（每包 51–94 MB），清单在 `nce/parts.json`；`library/nce-auto.js` 改为按包导入——已导过的包记在 localStorage `nce-auto-v2-parts`，中途断了下次只补没导的。
+- GitHub 单文件上限 100 MB，故把 4 个整册备份 ZIP 改成 36 个分包 `nce/NCE*-p*.tingye.zip`（每包 ≤21 MB），清单在 `nce/parts.json`；`library/nce-auto.js` 改为按包导入——已导过的包记在 localStorage `nce-auto-v2-parts`，中途断了下次只补没导的。
 - 生成脚本：`tools/build_nce_parts.py`。整册旧 ZIP 留档在 `nce-import/full/`（不入站）。
 - `tingye-pages/` 是供 Git Hub Pages 的独立站目录（= 本目录 + 同一套分包与 NCE-zh.json，带 `.nojekell` 和独立 `.git`）：
   - 在 GitHub 新建 **public** 空仓库（如 `tingye`）；
@@ -138,3 +138,16 @@
   - 仓库 Settings → Pages → Source: main /(root) → Save；
   - 站点地址：`https://<用户名>.github.io/tingye/`。
 - 注意：Pages 站是公开的（原版代码无许可 + 新概念英语音频/译文），只宜自己用别外传；每台新设备首次打开会自动导入约 600 MB（Wi-Fi，1–4 分钟），之后数据都在本机浏览器。
+
+
+## 单词飞车 · 闯关模式（stage/）
+
+按「改造成闯关模式：闯关能换任务车、地图」做的样板（组合 A+B 路线：样条赛道 + 车辆参数化）：
+
+- 入口：`stage/index.html`；`racing/index.html` 大厅左上也加了「闯关模式」链接。
+- 2 张地图（圣诞雪湾 / 日落海岸）× 3 辆任务车（雪橇号 / 北极狐 / 雷光号，各有速度/加速/操控差）× 6 关（每图 3 关）。
+- 解锁：通 1-1→1-2；通 1-2 → 解锁任务车「北极狐」；通 1-3 → 解锁地图「日落海岸」；通 2-2 → 解锁「雷光号」。进度与最佳成绩存于本机 localStorge 键 `tingye-stage-v1`。
+- 玩法：沿赛道自动行驶，题台前 30m 减速出题（看词选义，词书大厅可换，默认新概念英语 1 册）；答对 → 双喷加速 2.4s；答对达目标（如 7 题里答对 5）即过关，全对 3 星；路上有星标（+3 分）。
+- 画面：three.js 3D（沿用 `racing/vendor/three.min.js` 与 `sheetjs.full.min.js`）——样条赛道与红白路肩带、松树/灯杆/岩石/远山、雪地飘雪、双喷尾焰、追车镜头与错题震屏；车模为 three.js 原始几何拼装（3 车不同配色）。
+- 文件：`stage/js/data.js`（地图点/车/关卡/奖励）、`track.js`（赛道采样+烘焙）、`car.js`（车模）、`game.js`（比赛/HUD/题台）、`app.js`（大厅/存档/结算）；`stage/tests/smoke.cjs` 为 DOM 桩测试。
+- 开发参数（可选）：`?auto=1` 直接开赛；`?fast=N` 帧速放大；`?autoplay=1` 自动答对（测试用）。
