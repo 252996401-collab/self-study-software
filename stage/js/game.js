@@ -7,7 +7,7 @@
   let renderer = null, canvas = null;
   let race = null, scene = null, camera = null, track = null;
   let carGroup = null, flames = null, skyDome = null;
-  let snowFn = null, carMod = null, carLights = null, archLightsFn = null, wldObj = null;
+  let snowFn = null, carMod = null, carLights = null, archLightsFn = null, wldObj = null, jumpLightsFn = null;
   let gen = 0;
   const FM = /fast=(\d+)/.exec(location.search);
   const fastMode = FM ? Math.min(30, Math.max(1, Number(FM[1]))) : 1;
@@ -136,6 +136,7 @@
     archLightsFn = root.StageScenery.buildRoad(scene, track, map.winter);
     wldObj = root.StageScenery.world(scene, track, map.winter, false);
     snowFn = (map.winter && root.TingyeWinter) ? root.TingyeWinter.flakes(scene, true, false) : null;
+    jumpLightsFn = root.buildSleighJumps ? root.buildSleighJumps(scene, track) : null;
 
     const car = root.StageCar.create(carSpec, map.winter);
     carGroup = car.group;
@@ -143,6 +144,22 @@
     carLights = car.lights;
     flames = car.flames;
     scene.add(carGroup);
+
+    // 3 位 AI 对手：原版三色车模，按关卡 par 配速（越快越靠前）
+    const rivals = [];
+    const rivalColors = [0x05b8bf, 0xf9a325, map.winter ? 0x7654eb : 0xff657b];
+    const rivalLane = [-3.4, 1.5, 4.3];
+    const rf = [0.93, 1.0, 1.07];
+    for (let i = 0; i < 3; i++) {
+      const act = root.StageCar.create({ color: rivalColors[i] }, map.winter);
+      if (act.flames) act.flames.visible = false;
+      scene.add(act.group);
+      rivals.push({
+        i, base: act.group, mod: act.mod,
+        d: -3.2 - i * 3.1, x: rivalLane[i], home: rivalLane[i],
+        speed: (track.length / (level.par || 42)) * rf[i], phase: i * 2.1 + .4, finished: false
+      });
+    }
 
     const n = words.length;
     const gates = words.map(() => ({ d: 0 }));
@@ -164,7 +181,8 @@
     let flakes = null;
 
     race = {
-      map, level, carSpec, words, gates, stars, flakes, n,
+      map, level, carSpec, words, gates, stars, flakes, n, rivals,
+      air: false, h: 0, vy: 0, airT: 0,
       d: 0, x: 0, speed: 0, boost: 0, qi: 0, active: -1,
       right: 0, streak: 0, score: 0, time: 0, t: 0, lean: 0, shake: 0,
       phase: 'count', count: 2.6, last: 0, onFinish: opts.onFinish, gen: myGen
@@ -184,7 +202,7 @@
   function stop() {
     gen++;
     race = null; scene = null; track = null; carGroup = null; flames = null; skyDome = null;
-    carMod = null; carLights = null; archLightsFn = null; wldObj = null; snowFn = null;
+    carMod = null; carLights = null; archLightsFn = null; wldObj = null; snowFn = null; jumpLightsFn = null;
     const g = $('gate');
     if (g) g.classList.remove('show');
     const c = $('count');
@@ -208,7 +226,7 @@
     frames++;
     try { frameBody(now); } catch (e) { showError(e); return; }
     try { root.requestAnimationFrame(n => frame(n, myGen)); } catch (e) { showError(e); return; }
-    if (fastMode > 1) $('levelTag').textContent = 'f ' + frames + ' t ' + race.t.toFixed(1) + ' d ' + race.d.toFixed(0);
+    if (fastMode > 1) $('levelTag').textContent = 'f ' + frames + ' t ' + race.t.toFixed(1) + ' d ' + race.d.toFixed(0) + ' air' + (race.air ? '1' : '0') + ' h' + race.h.toFixed(1);
   }
 
   function frameBody(now) {
@@ -248,7 +266,42 @@
     r.x = Math.max(-(hw - 1.05), Math.min(hw - 1.05, r.x + dir * lat * dt));
     r.lean += (dir * .55 - r.lean) * Math.min(1, dt * 6);
 
+    const prevD = r.d;
     r.d += r.speed * dt;
+
+    // 跳台：越过跳台终点且在地面 → 起跳腾空；落回地面 → 双喷奖励
+    if (!r.air) {
+      for (const rp of track.ramps) {
+        if (prevD < rp.d && r.d >= rp.d) {
+          r.air = true;
+          r.airT = 0;
+          r.h = Math.max(r.h, rp.height);
+          r.vy = 10.5 + (rp.height - 3) * 1.35 + Math.max(0, Math.min(3.74, (r.speed - 38) * .118));
+        }
+      }
+    }
+    if (r.air) {
+      r.airT += dt;
+      r.h += r.vy * dt;
+      r.vy -= 24 * dt;
+      if (r.vy < 0 && r.h <= track.rise(r.d)) {
+        r.h = track.rise(r.d);
+        r.air = false;
+        r.score += 5;
+        r.boost = Math.max(r.boost, 1.5);
+        toast('↷ 腾空落地 · 双喷！ +5', 'good');
+      }
+    } else {
+      r.h = track.rise(r.d);
+    }
+
+    // AI 对手前进（各自配速 + 小幅游走）
+    for (const rv of r.rivals) {
+      if (rv.finished) continue;
+      rv.d += rv.speed * dt;
+      if (rv.d >= L - 4) { rv.finished = true; rv.d = L - 4; }
+      rv.x = rv.home + Math.sin(r.t * .9 + rv.phase) * 1.15;
+    }
 
     for (const s of r.stars) {
       if (!s.taken && Math.abs(s.d - r.d) < 2.6 && Math.abs(s.x - r.x) < 1.25) {
@@ -319,7 +372,8 @@
     const n = r.n, rig = r.right;
     const cleared = rig >= r.level.target;
     const stars = cleared ? (rig === n ? 3 : 2) : 0;
-    const result = { cleared, right: rig, total: n, time: r.time, score: r.score, stars, levelId: r.level.id };
+    const place = 1 + r.rivals.filter(rv => rv.finished || rv.d >= r.d).length;
+    const result = { cleared, right: rig, total: n, time: r.time, score: r.score, stars, place, levelId: r.level.id };
     if (r.onFinish) r.onFinish(result);
   }
 
@@ -332,6 +386,9 @@
     $('clock').textContent = fmtTime(r.time);
     $('score').textContent = String(r.score);
     $('streak').textContent = String(r.streak);
+    const place = 1 + r.rivals.filter(rv => rv.finished || rv.d > r.d).length;
+    const pel = $('place');
+    if (pel) pel.textContent = '名次 ' + place + ' / 4';
     const pr = Math.max(0, Math.min(1, r.d / track.length));
     $('progBar').style.width = (pr * 100).toFixed(1) + '%';
     $('boostFill').style.width = Math.round(Math.min(1, r.boost / 2.4) * 100) + '%';
@@ -345,16 +402,23 @@
     const r = race, at = track.at;
     const p = at(r.d, r.x);
     const bob = Math.sin(r.t * 16) * .014 * Math.min(1, r.speed / 26);
-    carGroup.position.set(p.x, p.y + .03 + bob, p.z);
-    carGroup.rotation.set(p.slop, -p.yaw, r.lean * .18, 'YXZ');
+    const airPitch = r.air ? Math.atan2(r.vy, Math.max(12, r.speed)) * .6 : 0;
+    carGroup.position.set(p.x, p.y + r.h + .03 + bob, p.z);
+    carGroup.rotation.set(p.slop - airPitch, -p.yaw, r.lean * .18, 'YXZ');
     if (carMod && carMod.userData && carMod.userData.drive) carMod.userData.drive(r.t, Math.max(-1, Math.min(1, r.lean / .55)), r.speed, 0);
+    for (const rv of r.rivals) {
+      const rp = at(rv.d, rv.x);
+      rv.base.position.set(rp.x, rp.y + track.rise(rv.d) + .03, rp.z);
+      rv.base.rotation.set(rp.slop, -rp.yaw, 0, 'YXZ');
+      if (rv.mod && rv.mod.userData && rv.mod.userData.drive) rv.mod.userData.drive(r.t, Math.sin(r.t * 1.1 + rv.phase) * .3, rv.speed, 0);
+    }
     if (flames) {
       flames.visible = r.boost > 0;
       if (r.boost > 0) flames.scale.set(1, 1, .75 + .35 * Math.sin(r.t * 36));
     }
     const portrit = camera.aspect < .99;
     const follow = portrit ? 9 : 7.22;
-    const eye = at(r.d - follow, r.x * .845, (portrit ? 4.7 : 3.88) + (r.boost > 0 ? .2 : 0));
+    const eye = at(r.d - follow, r.x * .845, (portrit ? 4.7 : 3.88) + (r.boost > 0 ? .2 : 0) + r.h * .35);
     const lk = at(r.d + 6.7, r.x * .72, .79);
     look.set(lk.x, lk.y, lk.z);
     const sh = r.shake;
@@ -386,6 +450,7 @@
       }
       if (archLightsFn) archLightsFn(r.t, false, canvas.clientHeight);
       if (carLights) carLights(r.t, false, canvas.clientHeight);
+      if (jumpLightsFn) jumpLightsFn(r.t, false, false);
       if (snowFn) snowFn(r.t, false, (renderer.getPixelRatio ? renderer.getPixelRatio() : 1), canvas.clientWidth, canvas.clientHeight);
     } catch (e) {}
     renderer.render(scene, camera);

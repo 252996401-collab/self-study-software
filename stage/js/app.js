@@ -302,6 +302,7 @@
     $('resStats').innerHTML =
       '<div><span>答对</span><b>' + result.right + ' / ' + result.total + '</b></div>' +
       '<div><span>用时</span><b>' + fmtTime(result.time) + '</b></div>' +
+      '<div><span>名次</span><b>' + (result.place || '—') + ' / 4</b></div>' +
       '<div><span>得分</span><b>' + result.score + '</b></div>';
     $('resReward').innerHTML = rew.length ? rew.map(r => '<span>' + escapeHtml(r) + '</span>').join('') : '';
     $('resReward').hidden = rew.length === 0;

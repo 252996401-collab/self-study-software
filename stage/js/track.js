@@ -36,8 +36,17 @@
       const i = Math.round(d / step);
       return diff(frames[wrap(i + 10)].yaw - frames[wrap(i - 10)].yaw) / (20 * step);
     }
+    // 跳台：f 为跳台终点在赛道上的比例位置（原版 ramps 结构 {d, run, height}）
+    const ramps = (map.rampFrac || []).map((f, i) => ({ id: i, d: Math.round(length * f), run: 15 + (i % 2), height: 2.7 + (i % 3) * .36 }));
+    const rampAt = d => ramps.find(r => d >= r.d - r.run && d <= r.d);
+    const rise = d => {
+      const r = rampAt(d);
+      if (!r) return 0;
+      const f = (d - r.d + r.run) / r.run;
+      return r.height * f * f * (1.62 - .62 * f);
+    };
     // 原版道路带宽 ±7.6m（护栏 ±7.94），可行驶范围取 ±6.7m。
-    return { at, length, step, turn, frames, N, ramps: [], scale: 1, hw: 6.7 };
+    return { at, length, step, turn, frames, N, ramps, rise, rampAt, scale: 1, hw: 6.7 };
   }
 
   root.StageTrack = { create };
