@@ -9,12 +9,68 @@ function mode(word){
   return Recognition&&root.isSecureContext&&normalize(word)?'browser':null;
 }
 const normalize=text=>String(text).toLowerCase().replace(/[’']/g,'').replace(/[^a-z0-9]+/g,' ').trim();
+function ledit(a,b){
+  const m=a.length,n=b.length;
+  if(!m)return n;
+  if(!n)return m;
+  let prev=[],cur=[],i,j;
+  for(j=0;j<=n;j++)prev[j]=j;
+  for(i=1;i<=m;i++){
+    cur[0]=i;
+    for(j=1;j<=n;j++){
+      const cost=a.charCodeAt(i-1)==b.charCodeAt(j-1)?0:1;
+      cur[j]=Math.min(prev[j]+1,cur[j-1]+1,prev[j-1]+cost);
+    }
+    for(j=0;j<=n;j++)prev[j]=cur[j];
+  }
+  return prev[n];
+}
+function seme(a,b){
+  if(!a||!b)return 0;
+  if(a==b)return 1;
+  return 1-ledit(a,b)/Math.max(a.length,b.length);
+}
+// 近似音形：让 excuse / excuse、handbag / handbag 这类拼写差能对上
+function sound(text){
+  return String(text).toLowerCase()
+    .replace(/[\u2019\u2018']/g,'')
+    .replace(/ph/g,'f').replace(/gh/g,'').replace(/kn/g,'n').replace(/wr/g,'r')
+    .replace(/ck/g,'k').replace(/qu/g,'kw')
+    .replace(/c(?=[eiy])/g,'s').replace(/c/g,'k')
+    .replace(/x/g,'ks')
+    .replace(/q/g,'k').replace(/z/g,'s')
+    .replace(/[^a-z0-9]+/g,' ')
+    .replace(/([a-z0-9])\1+/g,'$1')
+    .replace(/([a-z0-9])e(?=\s|$)/g,'$1')
+    .replace(/[aeiouy]+/g,'a')
+    .replace(/\s+/g,' ').trim();
+}
 function recognitionScore(word,result){
   const best=result?.[0],confidence=best?.confidence;
   if(!best||!normalize(best.transcript)||!normalize(word))return null;
-  if(normalize(best.transcript)!==normalize(word))return 0;
-  if(!Number.isFinite(confidence)||confidence<=0||confidence>1)return null;
-  return Math.floor(confidence*100);
+  const w=normalize(word),t=normalize(best.transcript);
+  let sim=t==w?1:0;
+  if(sim<1){
+    const wt=w.split(' '),tt=t.split(' ');
+    if(wt.every(x=>tt.indexOf(x)>=0))sim=.95;
+    else if(w.length>=3&&t.indexOf(w)>=0)sim=Math.max(sim,.9);
+    if(sim<.9){
+      sim=Math.max(sim,seme(w,t));
+      if(w.length>=4&&t.length>=3)sim=Math.max(sim,seme(sound(w),sound(t)));
+      for(const n of [wt.length-1,wt.length,wt.length+1]){
+        if(n<1||n>tt.length)continue;
+        for(let k=0;k+n<=tt.length;k++){
+          const piece=tt.slice(k,k+n).join(' ');
+          sim=Math.max(sim,seme(w,piece));
+          if(w.length>=4)sim=Math.max(sim,seme(sound(w),sound(piece)));
+        }
+      }
+    }
+  }
+  if(sim<.68)return 0;
+  let sc=Math.round(sim*100)+5;
+  if(Number.isFinite(confidence)&&confidence>0&&confidence<=1)sc=Math.round(sc*(.85+.15*confidence));
+  return Math.max(0,Math.min(97,sc));
 }
 function listen(word,method,signal,ready){
   return new Promise(resolve=>{
